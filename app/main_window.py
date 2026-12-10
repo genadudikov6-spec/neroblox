@@ -1,4 +1,4 @@
-#главная форма каталога
+# главная форма каталога
 import sqlite3
 
 from PySide6.QtCore import Signal
@@ -18,6 +18,7 @@ import config
 from app import database, messages, pricing, resources
 from app.cart import Cart
 from app.cart_dialog import CartDialog
+from app.orders_window import OrdersWindow
 from app.product_card import ProductCard
 from app.product_window import ProductWindow
 from app.styles import STYLE_SHEET
@@ -79,7 +80,7 @@ class MainWindow(QWidget):
         return header
 
     def _create_user_panel(self):
-        # ФИО пользователя в правом верхнем углу
+        # фио пользователя в правом верхнем углу
         panel = QWidget()
         layout = QHBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -120,6 +121,11 @@ class MainWindow(QWidget):
         layout.addWidget(self.search_edit, stretch=1)
         layout.addWidget(self.category_combo)
         layout.addWidget(self.sort_combo)
+        if self.user.can_manage_orders:
+            orders_button = QPushButton("Заказы")
+            orders_button.setObjectName("secondaryButton")
+            orders_button.clicked.connect(self.on_orders_clicked)
+            layout.addWidget(orders_button)
         layout.addWidget(self.cart_button)
         self.update_cart_button()
         return toolbar
@@ -136,7 +142,7 @@ class MainWindow(QWidget):
             self.category_combo.addItem(category, category)
 
     def _connect_filter_signals(self):
-        # поиск, фильтр и сортировка работают сразу, без кнопок
+        # поиск фильтр сортировка без кнопок
         if self.user is None:
             return
         self.search_edit.textChanged.connect(self.show_items)
@@ -217,7 +223,7 @@ class MainWindow(QWidget):
         return items
 
     def _get_item_price(self, item):
-        # сортировка по цене, которую видит покупатель
+        # сортировка по цене которую видит юзер
         return pricing.calculate_final_price(
             item.base_price, item.was_ordered_last_month
         )
@@ -278,6 +284,13 @@ class MainWindow(QWidget):
         if dialog.order_created:
             # остатки изменились, обновляем каталог
             self.reload_catalog()
+
+    def on_orders_clicked(self):
+        # список заказов только для менеджера и администратора
+        window = OrdersWindow(self.user, self)
+        window.exec()
+        # обновление каталога
+        self.reload_catalog()
 
     def on_auth_button_clicked(self):
         if self.user is not None and not self.cart.is_empty():

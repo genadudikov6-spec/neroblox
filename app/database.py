@@ -1,4 +1,4 @@
-"""бд"""
+# бд
 import sqlite3
 from dataclasses import dataclass
 
@@ -20,6 +20,11 @@ class CatalogItem:
     description: str = ""
 
 
+ROLE_ADMIN_ID = 1
+ROLE_MANAGER_ID = 2
+ROLE_CLIENT_ID = 3
+
+
 @dataclass
 class User:
     user_id: int
@@ -35,12 +40,39 @@ class User:
         parts = (self.last_name, self.first_name, self.patronymic)
         return " ".join(part for part in parts if part)
 
+    @property
+    def is_admin(self):
+        return self.role_id == ROLE_ADMIN_ID
+
+    @property
+    def can_manage_orders(self):
+        return self.role_id in (ROLE_ADMIN_ID, ROLE_MANAGER_ID)
+
 
 @dataclass
 class ProductVariant:
     product_variant_id: int
     variant_name: str
     stock_quantity: int
+
+
+@dataclass
+class OrderRow:
+    order_id: int
+    order_date: str
+    client_name: str
+    total: float
+
+
+@dataclass
+class OrderItemRow:
+    order_item_id: int
+    product_variant_id: int
+    product_name: str
+    manufacturer: str
+    variant_name: str
+    quantity: int
+    unit_price: float
 
 
 class OrderError(Exception):
@@ -100,8 +132,55 @@ ORDER BY pv.product_variant_id
 """
 
 
+ORDERS_QUERY = """
+SELECT o.order_id,
+       o.order_date,
+       u.last_name,
+       u.first_name,
+       COALESCE(u.patronymic, ''),
+       ROUND(COALESCE(SUM(oi.quantity * oi.unit_price), 0), 2)
+FROM orders o
+JOIN users u ON u.user_id = o.client_id
+LEFT JOIN order_items oi ON oi.order_id = o.order_id
+GROUP BY o.order_id
+ORDER BY o.order_date DESC, o.order_id DESC
+"""
+
+ORDER_ITEMS_QUERY = """
+SELECT oi.order_item_id,
+       oi.product_variant_id,
+       p.product_name,
+       m.manufacturer_name,
+       v.variant_name,
+       oi.quantity,
+       oi.unit_price
+FROM order_items oi
+JOIN product_variants pv
+     ON pv.product_variant_id = oi.product_variant_id
+JOIN products p ON p.product_id = pv.product_id
+JOIN manufacturers m ON m.manufacturer_id = p.manufacturer_id
+JOIN variants v ON v.variant_id = pv.variant_id
+WHERE oi.order_id = ?
+ORDER BY oi.order_item_id
+"""
+
+CLIENTS_QUERY = """
+SELECT u.user_id,
+       u.last_name,
+       u.first_name,
+       COALESCE(u.patronymic, ''),
+       u.login,
+       u.role_id,
+       r.role_name
+FROM users u
+JOIN roles r ON r.role_id = u.role_id
+WHERE u.role_id = ?
+ORDER BY u.last_name, u.first_name
+"""
+
+
 def ensure_database():
-    """создает файл бж из скрипта"""
+    # создает файл бд из скрипта
     if config.DATABASE_FILE.exists():
         return
     script = config.DATABASE_SCRIPT.read_text(encoding="utf-8")
@@ -150,7 +229,7 @@ def load_catalog(period_start, period_end):
 
 
 def find_user_by_login(login):
-    """возвращает пользователя или None если логина нет в базе"""
+    # возвращение ноне если юзера нету в бд
     ensure_database()
     connection = open_connection()
     try:
@@ -175,7 +254,7 @@ def load_categories():
 
 
 def load_variants(product_id):
-    """актуальные остатки по исполнениям модели"""
+    # остатки товара после заказа
     ensure_database()
     connection = open_connection()
     try:
@@ -223,6 +302,7 @@ def create_order(client_id, order_date, lines):
 
 
 def _write_order_line(connection, order_id, variant_id, quantity, unit_price):
+    # условие stock >= quantity защищает остаток от ухода в минус
     updated = connection.execute(
         """
         UPDATE product_variants
@@ -247,4 +327,120 @@ def _write_order_line(connection, order_id, variant_id, quantity, unit_price):
         VALUES (?, ?, ?, ?)
         """,
         (order_id, variant_id, quantity, unit_price),
+    )
+
+
+def load_clients():
+    # оформление закзов клиентов
+    ensure_database()
+    connection = open_connection()
+    try:
+        rows = connection.execute(
+            CLIENTS_QUERY, (ROLE_CLIENT_ID,)
+        ).fetchall()
+    finally:
+        connection.close()
+    return [User(*row) for row in rows]
+
+
+def load_orders():
+    ensure_database()
+    connection = open_connection()
+    try:
+        rows = connection.execute(ORDERS_QUERY).fetchall()
+    finally:
+        connection.close()
+    orders = []
+    for row in rows:
+        client_name = " ".join(part for part in row[2:5] if part)
+        orders.append(OrderRow(row[0], row[1], client_name, row[5]))
+    return orders
+
+
+def load_order_items(order_id):
+    ensure_database()
+    connection = open_connection()
+    try:
+        rows = connection.execute(ORDER_ITEMS_QUERY, (order_id,)).fetchall()
+    finally:
+        connection.close()
+    return [OrderItemRow(*row) for row in rows]
+
+
+def update_order_date(order_id, new_date):
+    ensure_database()
+    connection = open_connection()
+    try:
+        with connection:
+            updated = connection.execute(
+                "UPDATE orders SET order_date = ? WHERE order_id = ?",
+                (new_date.isoformat(), order_id),
+            )
+            if updated.rowcount == 0:
+                raise OrderError("Заказ не найден. Возможно, он уже удалён.")
+    finally:
+        connection.close()
+
+
+def delete_order_item(order_item_id):
+    # удаляет позицию заказа и возврат колличества на склад
+    ensure_database()
+    connection = open_connection()
+    try:
+        with connection:
+            row = connection.execute(
+                """
+                SELECT product_variant_id, quantity
+                FROM order_items
+                WHERE order_item_id = ?
+                """,
+                (order_item_id,),
+            ).fetchone()
+            if row is None:
+                raise OrderError("Позиция не найдена. Возможно, она уже удалена.")
+            _return_to_stock(connection, row[0], row[1])
+            connection.execute(
+                "DELETE FROM order_items WHERE order_item_id = ?",
+                (order_item_id,),
+            )
+    finally:
+        connection.close()
+
+
+def delete_order(order_id):
+    """удаляет заказ целиком и возвращает все позиции на склад"""
+    ensure_database()
+    connection = open_connection()
+    try:
+        with connection:
+            rows = connection.execute(
+                """
+                SELECT product_variant_id, quantity
+                FROM order_items
+                WHERE order_id = ?
+                """,
+                (order_id,),
+            ).fetchall()
+            for variant_id, quantity in rows:
+                _return_to_stock(connection, variant_id, quantity)
+            connection.execute(
+                "DELETE FROM order_items WHERE order_id = ?", (order_id,)
+            )
+            deleted = connection.execute(
+                "DELETE FROM orders WHERE order_id = ?", (order_id,)
+            )
+            if deleted.rowcount == 0:
+                raise OrderError("Заказ не найден. Возможно, он уже удалён.")
+    finally:
+        connection.close()
+
+
+def _return_to_stock(connection, product_variant_id, quantity):
+    connection.execute(
+        """
+        UPDATE product_variants
+        SET stock_quantity = stock_quantity + ?
+        WHERE product_variant_id = ?
+        """,
+        (quantity, product_variant_id),
     )

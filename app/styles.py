@@ -1,4 +1,4 @@
-# общий стилек
+# общий стиль
 import config
 
 STYLE_SHEET = f"""
@@ -64,7 +64,7 @@ QPushButton#secondaryButton {{
     background: {config.COLOR_ADDITIONAL_BACKGROUND};
     color: {config.COLOR_ACCENT};
 }}
-QLineEdit, QComboBox, QSpinBox {{
+QLineEdit, QComboBox, QSpinBox, QDateEdit {{
     background: {config.COLOR_MAIN_BACKGROUND};
     border: 1px solid {config.COLOR_ACCENT};
     border-radius: 4px;
@@ -74,6 +74,10 @@ QTableWidget {{
     background: {config.COLOR_MAIN_BACKGROUND};
     border: 1px solid {config.COLOR_ACCENT};
     gridline-color: {config.COLOR_ADDITIONAL_BACKGROUND};
+}}
+QTableWidget::item:selected {{
+    background: {config.COLOR_ADDITIONAL_BACKGROUND};
+    color: #000000;
 }}
 QHeaderView::section {{
     background: {config.COLOR_ADDITIONAL_BACKGROUND};

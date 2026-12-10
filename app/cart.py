@@ -38,7 +38,6 @@ class Cart:
         return line.quantity
 
     def add_line(self, new_line):
-        # одно исполнение в заказе только одной строкой
         existing_line = self.find_line(new_line.product_variant_id)
         if existing_line is None:
             self.lines.append(new_line)
