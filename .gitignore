@@ -1,0 +1,5 @@
+tropa.db
+__pycache__/
+.idea/
+*.pyc
+.venv/
