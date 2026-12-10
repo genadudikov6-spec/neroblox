@@ -1,4 +1,3 @@
-
 import sys
 
 from PySide6.QtGui import QFont
@@ -6,7 +5,7 @@ from PySide6.QtWidgets import QApplication
 
 import config
 from app import resources
-from app.main_window import MainWindow
+from app.login_window import LoginWindow
 
 
 def main():
@@ -14,7 +13,7 @@ def main():
     application.setApplicationName(config.APP_NAME)
     application.setFont(QFont(config.FONT_FAMILY, 11))
     application.setWindowIcon(resources.load_app_icon())
-    window = MainWindow()
+    window = LoginWindow()
     window.show()
     sys.exit(application.exec())
 

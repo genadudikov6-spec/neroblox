@@ -17,6 +17,34 @@ class CatalogItem:
     base_price: float
     total_stock: int
     was_ordered_last_month: bool
+    description: str = ""
+
+
+@dataclass
+class User:
+    user_id: int
+    last_name: str
+    first_name: str
+    patronymic: str
+    login: str
+    role_id: int
+    role_name: str
+
+    @property
+    def full_name(self):
+        parts = (self.last_name, self.first_name, self.patronymic)
+        return " ".join(part for part in parts if part)
+
+
+@dataclass
+class ProductVariant:
+    product_variant_id: int
+    variant_name: str
+    stock_quantity: int
+
+
+class OrderError(Exception):
+    """заказ нельзя оформить из за остатков"""
 
 
 CATALOG_QUERY = """
@@ -37,7 +65,8 @@ SELECT p.product_id,
                 ON pv2.product_variant_id = oi.product_variant_id
            WHERE pv2.product_id = p.product_id
              AND o.order_date BETWEEN ? AND ?
-       ) AS was_ordered_last_month
+       ) AS was_ordered_last_month,
+       COALESCE(p.description, '') AS description
 FROM products p
 JOIN subcategories s ON s.subcategory_id = p.subcategory_id
 JOIN categories c ON c.category_id = s.category_id
@@ -45,6 +74,29 @@ JOIN manufacturers m ON m.manufacturer_id = p.manufacturer_id
 LEFT JOIN product_variants pv ON pv.product_id = p.product_id
 GROUP BY p.product_id
 ORDER BY p.product_id
+"""
+
+USER_QUERY = """
+SELECT u.user_id,
+       u.last_name,
+       u.first_name,
+       COALESCE(u.patronymic, ''),
+       u.login,
+       u.role_id,
+       r.role_name
+FROM users u
+JOIN roles r ON r.role_id = u.role_id
+WHERE u.login = ? COLLATE NOCASE
+"""
+
+VARIANTS_QUERY = """
+SELECT pv.product_variant_id,
+       v.variant_name,
+       pv.stock_quantity
+FROM product_variants pv
+JOIN variants v ON v.variant_id = pv.variant_id
+WHERE pv.product_id = ?
+ORDER BY pv.product_variant_id
 """
 
 
@@ -91,6 +143,108 @@ def load_catalog(period_start, period_end):
             base_price=row[7],
             total_stock=row[8],
             was_ordered_last_month=bool(row[9]),
+            description=row[10],
         )
         for row in rows
     ]
+
+
+def find_user_by_login(login):
+    """возвращает пользователя или None если логина нет в базе"""
+    ensure_database()
+    connection = open_connection()
+    try:
+        row = connection.execute(USER_QUERY, (login,)).fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        return None
+    return User(*row)
+
+
+def load_categories():
+    ensure_database()
+    connection = open_connection()
+    try:
+        rows = connection.execute(
+            "SELECT category_name FROM categories ORDER BY category_name"
+        ).fetchall()
+    finally:
+        connection.close()
+    return [row[0] for row in rows]
+
+
+def load_variants(product_id):
+    """актуальные остатки по исполнениям модели"""
+    ensure_database()
+    connection = open_connection()
+    try:
+        rows = connection.execute(VARIANTS_QUERY, (product_id,)).fetchall()
+    finally:
+        connection.close()
+    return [ProductVariant(*row) for row in rows]
+
+
+def _describe_variant(connection, product_variant_id):
+    row = connection.execute(
+        """
+        SELECT p.product_name, v.variant_name, pv.stock_quantity
+        FROM product_variants pv
+        JOIN products p ON p.product_id = pv.product_id
+        JOIN variants v ON v.variant_id = pv.variant_id
+        WHERE pv.product_variant_id = ?
+        """,
+        (product_variant_id,),
+    ).fetchone()
+    return row
+
+
+def create_order(client_id, order_date, lines):
+    # сохраняет заказ и списывает остатки
+    if not lines:
+        raise OrderError("Заказ пуст. Добавьте хотя бы одну позицию.")
+    ensure_database()
+    connection = open_connection()
+    try:
+        # при любой ошибке внутри with все изменения откатываются
+        with connection:
+            cursor = connection.execute(
+                "INSERT INTO orders (order_date, client_id) VALUES (?, ?)",
+                (order_date.isoformat(), client_id),
+            )
+            order_id = cursor.lastrowid
+            for variant_id, quantity, unit_price in lines:
+                _write_order_line(
+                    connection, order_id, variant_id, quantity, unit_price
+                )
+    finally:
+        connection.close()
+    return order_id
+
+
+def _write_order_line(connection, order_id, variant_id, quantity, unit_price):
+    updated = connection.execute(
+        """
+        UPDATE product_variants
+        SET stock_quantity = stock_quantity - ?
+        WHERE product_variant_id = ? AND stock_quantity >= ?
+        """,
+        (quantity, variant_id, quantity),
+    )
+    if updated.rowcount == 0:
+        name, variant_name, available = _describe_variant(
+            connection, variant_id
+        )
+        raise OrderError(
+            f"Недостаточно товара «{name}» ({variant_name}): "
+            f"сейчас в наличии {available} шт., а в заказе {quantity} шт. "
+            "Уменьшите количество или удалите позицию из заказа."
+        )
+    connection.execute(
+        """
+        INSERT INTO order_items
+            (order_id, product_variant_id, quantity, unit_price)
+        VALUES (?, ?, ?, ?)
+        """,
+        (order_id, variant_id, quantity, unit_price),
+    )
